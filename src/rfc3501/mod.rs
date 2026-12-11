@@ -12,7 +12,8 @@ use nom::{
     bytes::streaming::{tag, tag_no_case, take_while, take_while1},
     character::streaming::char,
     combinator::{map, map_res, opt, recognize, value, verify},
-    multi::{many0, many1},
+    error::{make_error, ErrorKind},
+    multi::{many0, many1, separated_list1},
     sequence::{delimited, pair, preceded, terminated},
     IResult, Parser,
 };
@@ -592,6 +593,15 @@ pub enum StatusAttribute {
     UidNext(u32),
     UidValidity(u32),
     Unseen(u32),
+    Deleted(u32),      // RFC 9051
+    Size(u64),         // RFC 9051
+    MailboxId(String), // RFC 8474
+    /// An unknown or not-yet-supported STATUS attribute.
+    ///
+    /// Returned for any `status-att-val` that the parser does not explicitly
+    /// recognise (e.g. `APPENDLIMIT` from RFC 7889, or any future extension).
+    /// A known attribute with an invalid value is also returned as `Unknown`.
+    Unknown,
 }
 
 impl StatusAttribute {
@@ -620,9 +630,83 @@ impl StatusAttribute {
                 preceded(tag_no_case("UNSEEN "), number),
                 StatusAttribute::Unseen,
             ),
+            map(
+                preceded(tag_no_case("DELETED "), number),
+                StatusAttribute::Deleted,
+            ),
+            map(
+                preceded(tag_no_case("SIZE "), number_64),
+                StatusAttribute::Size,
+            ),
+            status_att_val_mailboxid,
+            status_att_val_unknown, // is last so it never shadows a known attribute
         ))
         .parse(i)
     }
+}
+
+// RFC 8474 §4.3 — MAILBOXID
+//   status-att-val =/ "MAILBOXID" SP "(" objectid ")"
+fn status_att_val_mailboxid(i: &[u8]) -> IResult<&[u8], StatusAttribute> {
+    // RFC 8474 §7 restricts objectid to 1*255(ALPHA / DIGIT / "_" / "-"), but we
+    // accept 1*ASTRING-CHAR so that we still return the ID from a server using a
+    // wider charset.
+    map(
+        preceded(
+            tag_no_case("MAILBOXID "),
+            paren_delimited(map_res(take_while1(is_astring_char), from_utf8)),
+        ),
+        |id| StatusAttribute::MailboxId(id.to_owned()),
+    )
+    .parse(i)
+}
+
+// Catch-all for STATUS attributes not explicitly handled above. RFC 9051 says
+// extensions to status-att-val should use the generic syntax of tagged-ext
+// (RFC 9051 §9, originally RFC 4466 §3), whose value is
+//
+//   tagged-ext-val  = tagged-ext-simple / "(" [tagged-ext-comp] ")"
+//   tagged-ext-simple = sequence-set / number / number64
+//   tagged-ext-comp = astring / tagged-ext-comp *(SP tagged-ext-comp) /
+//                     "(" tagged-ext-comp ")"
+//
+// Lenient: the name may be any atom, and a bare value may be any astring.
+// This also accepts extensions that don't follow it, such as RFC 7889's
+// `APPENDLIMIT NIL`.
+//
+// The name may be one of the known attributes above: if its value doesn't
+// parse, this returns Unknown.
+fn status_att_val_unknown(i: &[u8]) -> IResult<&[u8], StatusAttribute> {
+    value(
+        StatusAttribute::Unknown,
+        (take_while1(is_atom_char), tag(" "), |i| {
+            tagged_ext_val(i, TAGGED_EXT_MAX_DEPTH)
+        }),
+    )
+    .parse(i)
+}
+
+const TAGGED_EXT_MAX_DEPTH: usize = 8;
+
+// A lenient tagged-ext value: a quoted string or literal, a bare token, or a
+// parenthesized and possibly empty tagged-ext-comp.
+fn tagged_ext_val(i: &[u8], max_depth: usize) -> IResult<&[u8], ()> {
+    let Some(max_depth) = max_depth.checked_sub(1) else {
+        return Err(nom::Err::Failure(make_error(i, ErrorKind::TooLarge)));
+    };
+
+    alt((
+        value((), string),
+        // allows "*" on top of ASTRING-CHAR so it covers `1:*`.
+        value((), take_while1(|c| is_astring_char(c) || c == b'*')),
+        value(
+            (),
+            paren_delimited(opt(separated_list1(char(' '), move |i| {
+                tagged_ext_val(i, max_depth)
+            }))),
+        ),
+    ))
+    .parse(i)
 }
 
 fn status_att_list(i: &[u8]) -> IResult<&[u8], Vec<StatusAttribute>> {
