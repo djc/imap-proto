@@ -12,8 +12,9 @@ use nom::{
     bytes::streaming::{tag, tag_no_case, take_while, take_while1},
     character::streaming::char,
     combinator::{map, map_res, opt, recognize, value, verify},
-    multi::{many0, many1},
-    sequence::{delimited, pair, preceded, terminated},
+    error::{make_error, ErrorKind},
+    multi::{many0, many1, separated_list1},
+    sequence::{delimited, pair, preceded, separated_pair, terminated},
     IResult, Parser,
 };
 
@@ -595,6 +596,19 @@ pub enum StatusAttribute<'a> {
     Deleted(u32),            // RFC 9051
     Size(u64),               // RFC 9051
     MailboxId(Cow<'a, str>), // RFC 8474
+    /// An unknown or not-yet-supported STATUS attribute.
+    ///
+    /// Returned for any `status-att-val` that the parser does not explicitly
+    /// recognize (e.g. `APPENDLIMIT` from RFC 7889, or any future extension).
+    /// A known attribute with an invalid value is also returned as `Unknown`.
+    Unknown {
+        /// The attribute name, as sent by the server.
+        name: Cow<'a, str>,
+        /// The raw, unparsed value, as sent by the server (e.g. `(a "b c")`).
+        ///
+        /// Any invalid UTF-8 (e.g. in a literal) is replaced with U+FFFD.
+        value: Cow<'a, str>,
+    },
 }
 
 impl<'a> StatusAttribute<'a> {
@@ -632,6 +646,7 @@ impl<'a> StatusAttribute<'a> {
                 StatusAttribute::Size,
             ),
             status_att_val_mailbox_id,
+            status_att_val_unknown, // is last so it never shadows a known attribute
         ))
         .parse(i)
     }
@@ -647,6 +662,10 @@ impl<'a> StatusAttribute<'a> {
             StatusAttribute::Deleted(v) => StatusAttribute::Deleted(v),
             StatusAttribute::Size(v) => StatusAttribute::Size(v),
             StatusAttribute::MailboxId(id) => StatusAttribute::MailboxId(to_owned_cow(id)),
+            StatusAttribute::Unknown { name, value } => StatusAttribute::Unknown {
+                name: to_owned_cow(name),
+                value: to_owned_cow(value),
+            },
         }
     }
 }
@@ -664,6 +683,59 @@ fn status_att_val_mailbox_id(i: &[u8]) -> IResult<&[u8], StatusAttribute<'_>> {
         ),
         |id| StatusAttribute::MailboxId(Cow::Borrowed(id)),
     )
+    .parse(i)
+}
+
+// Catch-all for STATUS attributes not explicitly handled above. RFC 9051 says
+// extensions to status-att-val should use the generic syntax of tagged-ext
+// (RFC 9051 §9, originally RFC 4466 §3), whose value is
+//
+//   tagged-ext-val  = tagged-ext-simple / "(" [tagged-ext-comp] ")"
+//   tagged-ext-simple = sequence-set / number / number64
+//   tagged-ext-comp = astring / tagged-ext-comp *(SP tagged-ext-comp) /
+//                     "(" tagged-ext-comp ")"
+//
+// Lenient: the name may be any atom, and a bare value may be any astring.
+// This also accepts extensions that don't follow it, such as RFC 7889's
+// `APPENDLIMIT NIL`.
+//
+// The name may be one of the known attributes above: if its value doesn't
+// parse, this returns Unknown.
+fn status_att_val_unknown(i: &[u8]) -> IResult<&[u8], StatusAttribute<'_>> {
+    map(
+        separated_pair(
+            map_res(take_while1(is_atom_char), from_utf8),
+            tag(" "),
+            recognize(|i| tagged_ext_val(i, TAGGED_EXT_MAX_DEPTH)),
+        ),
+        |(name, value)| StatusAttribute::Unknown {
+            name: Cow::Borrowed(name),
+            value: String::from_utf8_lossy(value),
+        },
+    )
+    .parse(i)
+}
+
+const TAGGED_EXT_MAX_DEPTH: usize = 8;
+
+// A lenient tagged-ext value: a quoted string or literal, a bare token, or a
+// parenthesized and possibly empty tagged-ext-comp.
+fn tagged_ext_val(i: &[u8], max_depth: usize) -> IResult<&[u8], ()> {
+    let Some(max_depth) = max_depth.checked_sub(1) else {
+        return Err(nom::Err::Failure(make_error(i, ErrorKind::TooLarge)));
+    };
+
+    alt((
+        value((), string),
+        // allows "*" on top of ASTRING-CHAR so it covers `1:*`.
+        value((), take_while1(|c| is_astring_char(c) || c == b'*')),
+        value(
+            (),
+            paren_delimited(opt(separated_list1(char(' '), move |i| {
+                tagged_ext_val(i, max_depth)
+            }))),
+        ),
+    ))
     .parse(i)
 }
 
