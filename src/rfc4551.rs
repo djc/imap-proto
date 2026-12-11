@@ -24,7 +24,7 @@ pub(crate) fn resp_text_code_highest_mod_seq(i: &[u8]) -> IResult<&[u8], Respons
 // Extends status-att/status-att-list defined in rfc3501
 // [RFC4551 - 3.6 - HIGHESTMODSEQ Status Data Items](https://tools.ietf.org/html/rfc4551#section-3.6)
 // [RFC4551 - 4. Formal Syntax - status-att-val](https://tools.ietf.org/html/rfc4551#section-4)
-pub(crate) fn status_att_val_highest_mod_seq(i: &[u8]) -> IResult<&[u8], StatusAttribute> {
+pub(crate) fn status_att_val_highest_mod_seq(i: &[u8]) -> IResult<&[u8], StatusAttribute<'_>> {
     let (i, (_, num)) = (tag_no_case("HIGHESTMODSEQ "), number_64).parse(i)?;
     Ok((i, StatusAttribute::HighestModSeq(num)))
 }

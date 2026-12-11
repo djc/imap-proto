@@ -585,21 +585,22 @@ fn mailbox_data_lsub(i: &[u8]) -> IResult<&[u8], MailboxDatum<'_>> {
 
 #[derive(Debug, Eq, PartialEq, Clone)]
 #[non_exhaustive]
-pub enum StatusAttribute {
+pub enum StatusAttribute<'a> {
     HighestModSeq(u64), // RFC 4551
     Messages(u32),
     Recent(u32),
     UidNext(u32),
     UidValidity(u32),
     Unseen(u32),
-    Deleted(u32), // RFC 9051
-    Size(u64),    // RFC 9051
+    Deleted(u32),            // RFC 9051
+    Size(u64),               // RFC 9051
+    MailboxId(Cow<'a, str>), // RFC 8474
 }
 
-impl StatusAttribute {
+impl<'a> StatusAttribute<'a> {
     // Unlike `status_att` in the RFC syntax, this includes the value,
     // so that it can return a valid enum object instead of just a key.
-    fn parse(i: &[u8]) -> IResult<&[u8], Self> {
+    fn parse(i: &'a [u8]) -> IResult<&'a [u8], Self> {
         alt((
             rfc4551::status_att_val_highest_mod_seq,
             map(
@@ -630,12 +631,43 @@ impl StatusAttribute {
                 preceded(tag_no_case("SIZE "), number_64),
                 StatusAttribute::Size,
             ),
+            status_att_val_mailbox_id,
         ))
         .parse(i)
     }
+
+    pub fn into_owned(self) -> StatusAttribute<'static> {
+        match self {
+            StatusAttribute::HighestModSeq(v) => StatusAttribute::HighestModSeq(v),
+            StatusAttribute::Messages(v) => StatusAttribute::Messages(v),
+            StatusAttribute::Recent(v) => StatusAttribute::Recent(v),
+            StatusAttribute::UidNext(v) => StatusAttribute::UidNext(v),
+            StatusAttribute::UidValidity(v) => StatusAttribute::UidValidity(v),
+            StatusAttribute::Unseen(v) => StatusAttribute::Unseen(v),
+            StatusAttribute::Deleted(v) => StatusAttribute::Deleted(v),
+            StatusAttribute::Size(v) => StatusAttribute::Size(v),
+            StatusAttribute::MailboxId(id) => StatusAttribute::MailboxId(to_owned_cow(id)),
+        }
+    }
 }
 
-fn status_att_list(i: &[u8]) -> IResult<&[u8], Vec<StatusAttribute>> {
+// RFC 8474 §4.3 — MAILBOXID
+//   status-att-val =/ "MAILBOXID" SP "(" objectid ")"
+fn status_att_val_mailbox_id(i: &[u8]) -> IResult<&[u8], StatusAttribute<'_>> {
+    // RFC 8474 §7 restricts objectid to 1*255(ALPHA / DIGIT / "_" / "-"), but we
+    // accept 1*ASTRING-CHAR so that we still return the ID from a server using a
+    // wider charset.
+    map(
+        preceded(
+            tag_no_case("MAILBOXID "),
+            paren_delimited(map_res(take_while1(is_astring_char), from_utf8)),
+        ),
+        |id| StatusAttribute::MailboxId(Cow::Borrowed(id)),
+    )
+    .parse(i)
+}
+
+fn status_att_list(i: &[u8]) -> IResult<&[u8], Vec<StatusAttribute<'_>>> {
     // RFC 3501 specifies that the list is non-empty in the formal grammar
     //   status-att-list =  status-att SP number *(SP status-att SP number)
     // but mail.163.com sends an empty list in STATUS response anyway.
@@ -668,7 +700,7 @@ pub enum MailboxDatum<'a> {
     Sort(Vec<u32>),
     Status {
         mailbox: Cow<'a, str>,
-        status: Vec<StatusAttribute>,
+        status: Vec<StatusAttribute<'a>>,
     },
     Recent(u32),
     MetadataSolicited {
@@ -713,7 +745,10 @@ impl<'a> MailboxDatum<'a> {
             MailboxDatum::Sort(seqs) => MailboxDatum::Sort(seqs),
             MailboxDatum::Status { mailbox, status } => MailboxDatum::Status {
                 mailbox: to_owned_cow(mailbox),
-                status,
+                status: status
+                    .into_iter()
+                    .map(StatusAttribute::into_owned)
+                    .collect(),
             },
             MailboxDatum::Recent(seq) => MailboxDatum::Recent(seq),
             MailboxDatum::MetadataSolicited { mailbox, values } => {
