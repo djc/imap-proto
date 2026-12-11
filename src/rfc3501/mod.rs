@@ -592,8 +592,9 @@ pub enum StatusAttribute {
     UidNext(u32),
     UidValidity(u32),
     Unseen(u32),
-    Deleted(u32), // RFC 9051
-    Size(u64),    // RFC 9051
+    Deleted(u32),      // RFC 9051
+    Size(u64),         // RFC 9051
+    MailboxId(String), // RFC 8474
 }
 
 impl StatusAttribute {
@@ -630,9 +631,26 @@ impl StatusAttribute {
                 preceded(tag_no_case("SIZE "), number_64),
                 StatusAttribute::Size,
             ),
+            status_att_val_mailboxid,
         ))
         .parse(i)
     }
+}
+
+// RFC 8474 §4.3 — MAILBOXID
+//   status-att-val =/ "MAILBOXID" SP "(" objectid ")"
+fn status_att_val_mailboxid(i: &[u8]) -> IResult<&[u8], StatusAttribute> {
+    // RFC 8474 §7 restricts objectid to 1*255(ALPHA / DIGIT / "_" / "-"), but we
+    // accept 1*ASTRING-CHAR so that we still return the ID from a server using a
+    // wider charset.
+    map(
+        preceded(
+            tag_no_case("MAILBOXID "),
+            paren_delimited(map_res(take_while1(is_astring_char), from_utf8)),
+        ),
+        |id| StatusAttribute::MailboxId(id.to_owned()),
+    )
+    .parse(i)
 }
 
 fn status_att_list(i: &[u8]) -> IResult<&[u8], Vec<StatusAttribute>> {

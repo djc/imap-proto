@@ -568,6 +568,58 @@ fn test_status_rfc9051_deleted_size() {
 }
 
 #[test]
+fn test_status_rfc8474_mailboxid() {
+    for (input, mbox, id) in [
+        // Examples from RFC 8474 §4.3
+        (
+            &b"* STATUS foo (MAILBOXID (F2212ea87-6097-4256-9d51-71338625))\r\n"[..],
+            "foo",
+            "F2212ea87-6097-4256-9d51-71338625",
+        ),
+        (
+            b"* STATUS INBOX (MAILBOXID (Ff8e3ead4-9389-4aff-adb1-d8d89efd8cbf))\r\n",
+            "INBOX",
+            "Ff8e3ead4-9389-4aff-adb1-d8d89efd8cbf",
+        ),
+        // a capture from imap.mail.yahoo.com
+        // `mailbox` normalizes casing of INBOX
+        (b"* STATUS \"Inbox\" (MAILBOXID (1))\r\n", "INBOX", "1"),
+    ] {
+        match Response::parse(input) {
+            Ok((rest, Response::MailboxData(MailboxDatum::Status { mailbox, status }))) => {
+                assert!(rest.is_empty());
+                assert_eq!(mailbox, mbox);
+                assert_eq!(status, [StatusAttribute::MailboxId(id.to_owned())]);
+            }
+            rsp => panic!("unexpected response {rsp:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_status_rfc8474_mailboxid_with_other_attributes() {
+    match Response::parse(
+        // `mailboxid` is lowercase: attribute names are case-insensitive.
+        b"* STATUS INBOX (MESSAGES 231 mailboxid (Abc_123-x) UIDNEXT 44292 UIDVALIDITY 1)\r\n",
+    ) {
+        Ok((_, Response::MailboxData(MailboxDatum::Status { mailbox, status }))) => {
+            assert_eq!(mailbox, "INBOX");
+            assert_eq!(
+                status,
+                [
+                    StatusAttribute::Messages(231),
+                    // `Abc_123-x` comes back unchanged: ObjectIDs are case-sensitive.
+                    StatusAttribute::MailboxId("Abc_123-x".to_owned()),
+                    StatusAttribute::UidNext(44292),
+                    StatusAttribute::UidValidity(1),
+                ]
+            );
+        }
+        rsp => panic!("unexpected response {rsp:?}"),
+    }
+}
+
+#[test]
 fn test_notify() {
     match Response::parse(b"* 3501 EXPUNGE\r\n") {
         Ok((_, Response::Expunge(3501))) => {}
