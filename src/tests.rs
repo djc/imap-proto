@@ -620,6 +620,85 @@ fn test_status_rfc8474_mailboxid_with_other_attributes() {
 }
 
 #[test]
+fn test_status_unknown_attribute() {
+    use StatusAttribute::*;
+    for (input, expected) in [
+        // Scalar values: a number, and RFC 7889's APPENDLIMIT NIL, which is not
+        // a tagged-ext-simple.
+        (
+            &b"* STATUS INBOX (APPENDLIMIT 1048576 MESSAGES 3)\r\n"[..],
+            &[Unknown, Messages(3)][..],
+        ),
+        (
+            b"* STATUS INBOX (APPENDLIMIT NIL UIDNEXT 7)\r\n",
+            &[Unknown, UidNext(7)],
+        ),
+        // A sequence-set, which is a tagged-ext-simple but not an astring.
+        (
+            b"* STATUS INBOX (X-SEQ 1:*,5 UNSEEN 2)\r\n",
+            &[Unknown, Unseen(2)],
+        ),
+        // A quoted string containing a space and a parenthesis.
+        (
+            b"* STATUS INBOX (X-STR \"a b)\" RECENT 1)\r\n",
+            &[Unknown, Recent(1)],
+        ),
+        // A parenthesized value, and an empty one.
+        (
+            b"* STATUS INBOX (X-LIST (a b) X-EMPTY () UIDVALIDITY 9)\r\n",
+            &[Unknown, Unknown, UidValidity(9)],
+        ),
+        // A nested tagged-ext-comp containing a quoted string and a literal.
+        (
+            b"* STATUS INBOX (X-NEST (a (b \"c d\") ((e) {3}\r\nf)g)) SIZE 10)\r\n",
+            &[Unknown, Size(10)],
+        ),
+        // A malformed MAILBOXID falls back to Unknown rather than failing.
+        (
+            b"* STATUS INBOX (MAILBOXID NIL MESSAGES 4)\r\n",
+            &[Unknown, Messages(4)],
+        ),
+    ] {
+        match Response::parse(input) {
+            Ok((rest, Response::MailboxData(MailboxDatum::Status { mailbox, status }))) => {
+                assert!(rest.is_empty());
+                assert_eq!(mailbox, "INBOX");
+                assert_eq!(status, expected);
+            }
+            rsp => panic!("unexpected response {rsp:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_status_unknown_attribute_nesting_limit() {
+    let nested = |depth: usize| {
+        format!(
+            "* STATUS INBOX (X-NEST {}a{} MESSAGES 1)\r\n",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        )
+    };
+    match Response::parse(nested(7).as_bytes()) {
+        Ok((_, Response::MailboxData(MailboxDatum::Status { status, .. }))) => {
+            assert_eq!(
+                status,
+                [StatusAttribute::Unknown, StatusAttribute::Messages(1)]
+            );
+        }
+        rsp => panic!("unexpected response {rsp:?}"),
+    }
+    assert!(matches!(
+        Response::parse(nested(8).as_bytes()),
+        Err(nom::Err::Failure(_))
+    ));
+    assert!(matches!(
+        Response::parse(nested(100_000).as_bytes()),
+        Err(nom::Err::Failure(_))
+    ));
+}
+
+#[test]
 fn test_notify() {
     match Response::parse(b"* 3501 EXPUNGE\r\n") {
         Ok((_, Response::Expunge(3501))) => {}
