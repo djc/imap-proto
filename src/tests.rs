@@ -548,6 +548,26 @@ fn test_status() {
 }
 
 #[test]
+fn test_status_rfc9051_deleted_size() {
+    // RFC 9051 adds DELETED (number) and SIZE (number64) to the base
+    // grammar; SIZE must accept values above u32::MAX.
+    match Response::parse(b"* STATUS INBOX (MESSAGES 52 DELETED 3 SIZE 5000000000)\r\n") {
+        Ok((_, Response::MailboxData(MailboxDatum::Status { mailbox, status }))) => {
+            assert_eq!(mailbox, "INBOX");
+            assert_eq!(
+                status,
+                [
+                    StatusAttribute::Messages(52),
+                    StatusAttribute::Deleted(3),
+                    StatusAttribute::Size(5_000_000_000),
+                ]
+            );
+        }
+        rsp => panic!("unexpected response {rsp:?}"),
+    }
+}
+
+#[test]
 fn test_notify() {
     match Response::parse(b"* 3501 EXPUNGE\r\n") {
         Ok((_, Response::Expunge(3501))) => {}
