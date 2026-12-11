@@ -548,6 +548,36 @@ fn test_status() {
 }
 
 #[test]
+fn test_status_into_owned() {
+    let owned: Response<'static> = {
+        let input = b"* STATUS blurdybloop (HIGHESTMODSEQ 7011231777 MESSAGES 231 \
+            RECENT 1 UIDNEXT 44292 UIDVALIDITY 1 UNSEEN 3 DELETED 2 SIZE 5000000000 \
+            MAILBOXID (F2212ea87-6097-4256-9d51-71338625))\r\n"
+            .to_vec();
+        let (remaining, parsed) = Response::parse(&input).unwrap();
+        assert!(remaining.is_empty());
+        parsed.into_owned()
+    };
+    assert_eq!(
+        owned,
+        Response::MailboxData(MailboxDatum::Status {
+            mailbox: Cow::Borrowed("blurdybloop"),
+            status: vec![
+                StatusAttribute::HighestModSeq(7_011_231_777),
+                StatusAttribute::Messages(231),
+                StatusAttribute::Recent(1),
+                StatusAttribute::UidNext(44292),
+                StatusAttribute::UidValidity(1),
+                StatusAttribute::Unseen(3),
+                StatusAttribute::Deleted(2),
+                StatusAttribute::Size(5_000_000_000),
+                StatusAttribute::MailboxId(Cow::Borrowed("F2212ea87-6097-4256-9d51-71338625")),
+            ],
+        })
+    );
+}
+
+#[test]
 fn test_status_rfc9051_deleted_size() {
     // RFC 9051 adds DELETED (number) and SIZE (number64) to the base
     // grammar; SIZE must accept values above u32::MAX.
@@ -560,6 +590,58 @@ fn test_status_rfc9051_deleted_size() {
                     StatusAttribute::Messages(52),
                     StatusAttribute::Deleted(3),
                     StatusAttribute::Size(5_000_000_000),
+                ]
+            );
+        }
+        rsp => panic!("unexpected response {rsp:?}"),
+    }
+}
+
+#[test]
+fn test_status_rfc8474_mailbox_id() {
+    for (input, mbox, id) in [
+        // Examples from RFC 8474 §4.3
+        (
+            &b"* STATUS foo (MAILBOXID (F2212ea87-6097-4256-9d51-71338625))\r\n"[..],
+            "foo",
+            "F2212ea87-6097-4256-9d51-71338625",
+        ),
+        (
+            b"* STATUS INBOX (MAILBOXID (Ff8e3ead4-9389-4aff-adb1-d8d89efd8cbf))\r\n",
+            "INBOX",
+            "Ff8e3ead4-9389-4aff-adb1-d8d89efd8cbf",
+        ),
+        // a capture from imap.mail.yahoo.com
+        // `mailbox` normalizes casing of INBOX
+        (b"* STATUS \"Inbox\" (MAILBOXID (1))\r\n", "INBOX", "1"),
+    ] {
+        match Response::parse(input) {
+            Ok((rest, Response::MailboxData(MailboxDatum::Status { mailbox, status }))) => {
+                assert!(rest.is_empty());
+                assert_eq!(mailbox, mbox);
+                assert_eq!(status, [StatusAttribute::MailboxId(Cow::Borrowed(id))]);
+            }
+            rsp => panic!("unexpected response {rsp:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_status_rfc8474_mailbox_id_with_other_attributes() {
+    match Response::parse(
+        // `mailboxid` is lowercase: attribute names are case-insensitive.
+        b"* STATUS INBOX (MESSAGES 231 mailboxid (Abc_123-x) UIDNEXT 44292 UIDVALIDITY 1)\r\n",
+    ) {
+        Ok((_, Response::MailboxData(MailboxDatum::Status { mailbox, status }))) => {
+            assert_eq!(mailbox, "INBOX");
+            assert_eq!(
+                status,
+                [
+                    StatusAttribute::Messages(231),
+                    // `Abc_123-x` comes back unchanged: ObjectIDs are case-sensitive.
+                    StatusAttribute::MailboxId(Cow::Borrowed("Abc_123-x")),
+                    StatusAttribute::UidNext(44292),
+                    StatusAttribute::UidValidity(1),
                 ]
             );
         }
