@@ -592,6 +592,8 @@ pub enum StatusAttribute {
     UidNext(u32),
     UidValidity(u32),
     Unseen(u32),
+    Deleted(u32), // RFC 9051
+    Size(u64),    // RFC 9051
 }
 
 impl StatusAttribute {
@@ -619,6 +621,14 @@ impl StatusAttribute {
             map(
                 preceded(tag_no_case("UNSEEN "), number),
                 StatusAttribute::Unseen,
+            ),
+            map(
+                preceded(tag_no_case("DELETED "), number),
+                StatusAttribute::Deleted,
+            ),
+            map(
+                preceded(tag_no_case("SIZE "), number_64),
+                StatusAttribute::Size,
             ),
         ))
         .parse(i)
