@@ -11,7 +11,7 @@ use nom::{
     branch::alt,
     bytes::streaming::{tag, tag_no_case, take_while, take_while1},
     character::streaming::char,
-    combinator::{map, map_res, opt, recognize, value, verify},
+    combinator::{map, map_opt, map_res, opt, recognize, value, verify},
     multi::{many0, many1},
     sequence::{delimited, pair, preceded, terminated},
     IResult, Parser,
@@ -920,9 +920,9 @@ fn msg_att_envelope(i: &[u8]) -> IResult<&[u8], AttributeValue<'_>> {
 }
 
 fn msg_att_internal_date(i: &[u8]) -> IResult<&[u8], AttributeValue<'_>> {
-    map(
+    map_opt(
         preceded(tag_no_case("INTERNALDATE "), nstring_utf8),
-        |date| AttributeValue::InternalDate(date.unwrap()),
+        |date| date.map(AttributeValue::InternalDate),
     )
     .parse(i)
 }

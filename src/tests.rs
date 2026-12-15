@@ -1673,3 +1673,21 @@ fn test_fetch_rfc8970_preview_lazy_nil() {
         rsp => panic!("unexpected response {rsp:?}"),
     }
 }
+
+#[test]
+fn test_internaldate_nil_does_not_panic() {
+    for input in [
+        &b"* 1 FETCH (INTERNALDATE NIL)\r\n"[..],
+        &b"* 1 FETCH (UID 7 INTERNALDATE NIL)\r\n"[..],
+        &b"* 1 FETCH (INTERNALDATE nil)\r\n"[..],
+    ] {
+        if let Ok((_, Response::Fetch(_, attrs))) = Response::parse(input) {
+            assert!(
+                !attrs
+                    .iter()
+                    .any(|a| matches!(a, AttributeValue::InternalDate(_))),
+                "NIL is not a date: {attrs:?}"
+            );
+        }
+    }
+}
