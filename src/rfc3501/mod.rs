@@ -920,11 +920,14 @@ fn msg_att_envelope(i: &[u8]) -> IResult<&[u8], AttributeValue<'_>> {
 }
 
 fn msg_att_internal_date(i: &[u8]) -> IResult<&[u8], AttributeValue<'_>> {
-    map(
-        preceded(tag_no_case("INTERNALDATE "), nstring_utf8),
-        |date| AttributeValue::InternalDate(date.unwrap()),
-    )
-    .parse(i)
+    let (rest, date) = preceded(tag_no_case("INTERNALDATE "), nstring_utf8).parse(i)?;
+    match date {
+        Some(date) => Ok((rest, AttributeValue::InternalDate(date))),
+        None => Err(nom::Err::Failure(nom::error::Error::new(
+            i,
+            nom::error::ErrorKind::Verify,
+        ))),
+    }
 }
 
 fn msg_att_flags(i: &[u8]) -> IResult<&[u8], AttributeValue<'_>> {

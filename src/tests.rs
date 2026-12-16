@@ -1673,3 +1673,17 @@ fn test_fetch_rfc8970_preview_lazy_nil() {
         rsp => panic!("unexpected response {rsp:?}"),
     }
 }
+
+#[test]
+fn test_internaldate_nil_does_not_parse() {
+    for input in [
+        &b"* 1 FETCH (INTERNALDATE NIL)\r\n"[..],
+        &b"* 1 FETCH (UID 7 INTERNALDATE NIL)\r\n"[..],
+        &b"* 1 FETCH (INTERNALDATE nil)\r\n"[..],
+    ] {
+        assert!(
+            Response::parse(input).is_err(),
+            "INTERNALDATE NIL is not valid: {input:?}"
+        );
+    }
+}
